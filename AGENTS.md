@@ -1565,3 +1565,75 @@ test('windowsHide defaults to true on Windows, is left alone elsewhere', () => {
 If the logic lives inline in a god-file (`main.ts`, `cli.py`,
 `gateway/run.py`) and extracting it feels disruptive: that's the actual
 signal to do the extraction, not to regex around it.
+
+---
+
+## Cursor Cloud specific instructions
+
+This section captures non-obvious, durable caveats for running this repo in a
+Cursor Cloud Agent VM. The startup update script already refreshes Python
+dependencies (installs `uv`, then `uv sync --locked --python 3.11` with the
+`all`/`dev` + CI lazy extras into `.venv`). Standard commands live in the
+sections above and in the CI workflows (`.github/workflows/tests.yml`,
+`lint.yml`, `js-tests.yml`) — reference those rather than duplicating them.
+
+### Python (the required core surface)
+
+- The `hermes` CLI is the primary product; it is a local process with **no
+  database/broker/backend service** to start. Activate the venv with
+  `source .venv/bin/activate`, then use `hermes ...`.
+- `uv` installs to `~/.local/bin`. If `uv` is not on `PATH` in a fresh shell,
+  call it as `~/.local/bin/uv` (the update script does this).
+- Run tests only via `scripts/run_tests.sh` (never bare `pytest`) — see the
+  Testing section. It auto-discovers `.venv`. The full suite is ~17k tests;
+  run a directory (e.g. `scripts/run_tests.sh tests/cron/`) for quick checks.
+- Lint: `ruff check .` is the blocking gate (only `PLW1514` is enabled).
+  `ty check` is **advisory only** (CI runs it with `--exit-zero`); it reports
+  thousands of pre-existing diagnostics and a "fatal error … not all files
+  analyzed" line — that is expected, not a regression you introduced.
+
+### Node UIs (optional surfaces: TUI, desktop, web, docs)
+
+- Node deps are **not** installed by the startup script. Install on demand.
+- `.npmrc` sets `engine-strict=true` and the root `package.json` requires
+  Node `>=22.22.0` (`.nvmrc` pins **26**). The VM's default `node` is older
+  (v22.14 at `/exec-daemon/node`), so `npm ci` will fail engine checks unless
+  you switch to Node 26 first.
+- **Node-shadow gotcha:** `/exec-daemon/node` takes precedence on `PATH` even
+  after `nvm use 26` reports success, so `node --version` still shows the old
+  version. Prepend nvm's bin dir explicitly:
+  ```bash
+  export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"
+  nvm install 26 >/dev/null; nvm use 26 >/dev/null
+  export PATH="$(dirname "$(nvm which 26)"):$PATH"   # beats /exec-daemon/node
+  node --version   # -> v26.x
+  npm ci           # installs all workspaces (apps/*, ui-tui, web, tests-js)
+  ```
+- The bundled npm (11.x) satisfies the engines range; CI upgrades to npm 12 but
+  it is not required locally.
+- Per-workspace scripts (`dev`/`build`/`typecheck`/`lint`/`test`) are listed
+  under the TUI/Desktop sections above. The desktop app and TUI **spawn the
+  Python backend themselves**, so a working `.venv` is a prerequisite for
+  running those surfaces, not just the CLI.
+
+### Running the agent without a real provider key
+
+The agent needs one LLM provider to answer. No provider key ships in the VM.
+For a self-contained smoke test that exercises the real agent loop + tool
+execution without a paid key, point the CLI at a local OpenAI-compatible
+endpoint via `~/.hermes/config.yaml`:
+
+```yaml
+model:
+  provider: local-stub
+  default: hello-model
+  base_url: http://127.0.0.1:8099/v1
+  api_key: sk-local-test
+  api_mode: chat_completions
+```
+
+Then `hermes -z "<prompt>" --yolo` runs one non-interactive turn (`--yolo`
+auto-approves tool calls). For real usage, configure a provider with
+`hermes setup` / `hermes model` (interactive) or set a provider key in
+`~/.hermes/.env`. Note `hermes model` refuses to run in a non-interactive
+subprocess.
